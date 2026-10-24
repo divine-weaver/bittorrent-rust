@@ -27,15 +27,22 @@ struct TrackerResponse {
     peers: Vec<u8>
 }
 
-fn parse_torrent(arg: Vec<String>) -> anyhow::Result<(Torrent, Vec<u8>, String)> {
+//private helper struct, used to get the raw info so I have consistent hashes for info in a Torrent
+#[derive(Deserialize)]
+struct RawTorrent {
+    info: serde_bencode::value::Value,
+}
+
+fn parse_torrent(arg: Vec<String>) -> anyhow::Result<(Torrent, Vec<u8>)> {
     let contents = fs::read(&arg[2])?;
     let deserialized: Torrent = serde_bencode::from_bytes(&contents)?;
-    let re_encoded = serde_bencode::to_bytes(&deserialized.info)?;
-    let hash = Sha1::digest(&re_encoded);
-    let info_hash_bytes = hash.to_vec();
-    let info_hash: String = hex::encode(hash);
 
-    Ok((deserialized, info_hash_bytes, info_hash))
+    let raw: RawTorrent = serde_bencode::from_bytes(&contents)?;
+    let info_bytes = serde_bencode::to_bytes(&raw.info)?;  // we take the entire info dict not just a part of it in case a server has more value in the info dict like private or source
+    
+    let hash = Sha1::digest(&info_bytes);
+
+    Ok((deserialized, hash.to_vec()))
 }
 
 fn peer_connect(addr: SocketAddr, info_hash_bytes: &[u8]) -> anyhow::Result<(TcpStream, [u8; 20])> {
@@ -51,6 +58,7 @@ fn peer_connect(addr: SocketAddr, info_hash_bytes: &[u8]) -> anyhow::Result<(Tcp
             
              let mut buf = [0u8; 68];
 
+             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
              stream.read_exact(&mut buf)?;
 
              let pstrlen = buf[0];                // offset byte, should be 19.
@@ -59,22 +67,18 @@ fn peer_connect(addr: SocketAddr, info_hash_bytes: &[u8]) -> anyhow::Result<(Tcp
              let reply_peer_id = &buf[48..68];    // peer's own id 
 
              if  pstrlen != 19 {
-                 eprintln!("{}: bad ptrstr: {}", addr, pstrlen);
-                 bail!("{}, bad protocol string", addr);
+                 bail!("{}, bad protocol string length", addr);
              }
 
              if pstr != b"BitTorrent protocol" {
-                eprintln!("{}: bad protocol string", addr);
                 bail!("{}, bad protocol string", addr);
              }
 
              if reply_info_hash != info_hash_bytes {  // same info_hash should be echoed back.
-                   eprintln!("{}: info_hash mismatch", addr);
-                   bail!("{}, bad protocol string", addr);
+                   bail!("{}, info_hash mismatch", addr);
                  }
              if reply_peer_id == b"00112233445566778899" {
-                 eprintln!("{}: peer is ourselves", addr);
-                 bail!("{}, bad protocol string", addr);
+                 bail!("{}, peer is ourselves", addr);
                 }
 
             let peer_id: [u8; 20] = reply_peer_id.try_into()?;
@@ -85,29 +89,29 @@ fn peer_connect(addr: SocketAddr, info_hash_bytes: &[u8]) -> anyhow::Result<(Tcp
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().collect();
     let command = &args[1];
+    eprintln!("Logs from the program will appear here!"); 
 
     match command.as_str() {
         "decode" => {
-            eprintln!("Logs from your program will appear here!");
-    
              let encoded_value = &args[2];
              let decoded_value: serde_bencode::value::Value = serde_bencode::from_str(encoded_value)?;
              println!("{:?}", decoded_value);
         },
         "info" => {
 
-            let (deserialized, _info_hash_bytes, info_hash) = parse_torrent(args)?;            
+            let (deserialized, info_hash_bytes) = parse_torrent(args)?;            
             println!("Here is Tracker URL: {}", deserialized.announce);
             println!("Here is the length: {}", deserialized.info.length);
-            println!("Here is the info hash: {}", info_hash);
+            println!("Here is the info hash: {}", hex::encode(info_hash_bytes));
         },
         "peers" => {
-            let (deserialized, info_hash_bytes, _info_hash) = parse_torrent(args)?;            
-            let query = "peer_id=00112233445566778899&port=6881&uploaded=0&downloaded=0&left=92063&compact=1";
+            let (deserialized, info_hash_bytes) = parse_torrent(args)?;            
+            let query = format!("peer_id=00112233445566778899&port=6881&uploaded=0&downloaded=0&left={}&compact=1", deserialized.info.length);
+            let encoded_hash: String = info_hash_bytes.iter().map(|b| format!("%{:02x}", b)).collect();
             let req = format!(
                 "{}?info_hash={}&{}", 
                 deserialized.announce,
-                "%d6%9f%91%e6%b2%ae%4c%54%24%68%d1%07%3a%71%d4%ea%13%87%9a%7f", 
+                encoded_hash, 
                 query
             );
 
@@ -128,7 +132,7 @@ fn main() -> anyhow::Result<()> {
                         valid_peers.push(addr);
                     },
                     Err(e) => {
-                        eprintln!("Error: {} Failed to connect to peer: {}",e, addr);
+                        eprintln!("Error: {} Failed to connect to peer: {}",addr, e);
                     }
                 }
                 
