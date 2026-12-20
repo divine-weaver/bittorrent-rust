@@ -105,7 +105,9 @@ fn read_message(stream: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
     if length == 0 {
         bail!("no id, no payload");
     }
-
+    if length > 17_000 {
+        bail!("message too big: {} bytes", length);
+    }
     let mut body = vec![0u8; length as usize];
     stream.read_exact(&mut body)?;
 
