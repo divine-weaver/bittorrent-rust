@@ -96,6 +96,25 @@ fn peer_connect(addr: SocketAddr, info_hash_bytes: &[u8]) -> anyhow::Result<(Tcp
     Ok((stream, peer_id))
 }
 
+fn read_message(stream: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
+    let mut length_bytes = [0u8; 4];
+    stream.read_exact(&mut length_bytes)?;
+
+    let length = u32::from_be_bytes(length_bytes);
+
+    if length == 0 {
+        bail!("no id, no payload");
+    }
+
+    let mut body = vec![0u8; length as usize];
+    stream.read_exact(&mut body)?;
+
+    let id = body[0];
+    let payload = body[1..].to_vec();
+
+    Ok((id, payload))
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().collect();
     let command = &args[1];
@@ -141,7 +160,8 @@ fn main() -> anyhow::Result<()> {
                 let addr = SocketAddr::V4(SocketAddrV4::new(ip, port));
 
                 match peer_connect(addr, &info_hash_bytes) {
-                    Ok((_stream, peer_id)) => {
+                    Ok((mut stream, peer_id)) => {
+                        println!("{:?}", read_message(&mut stream));
                         println!("Success: {} peer id: {}", addr, hex::encode(peer_id));
                         valid_peers.push(addr);
                     }
