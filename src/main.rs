@@ -108,6 +108,7 @@ fn read_message(stream: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
     if length > 17_000 {
         bail!("message too big: {} bytes", length);
     }
+
     let mut body = vec![0u8; length as usize];
     stream.read_exact(&mut body)?;
 
@@ -115,6 +116,31 @@ fn read_message(stream: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
     let payload = body[1..].to_vec();
 
     Ok((id, payload))
+}
+
+fn send_message(stream: &mut TcpStream, id: u8, payload: &[u8]) -> anyhow::Result<()> {
+    let length = 1 + payload.len() as u32;
+
+    let mut message = Vec::new();
+    message.extend_from_slice(&length.to_be_bytes());
+    message.push(id);
+    message.extend_from_slice(payload);
+
+    stream.write_all(&message)?;
+    Ok(())
+}
+
+fn wait_for_unchoke(stream: &mut TcpStream) -> anyhow::Result<()> {
+    send_message(stream, 2, &[])?;
+
+    loop {
+        let (id, payload) = read_message(stream)?;
+
+        match id {
+            1 => return Ok(()),
+            _ => println!("skipping id {}: {:?}", id, payload),
+        }
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -163,7 +189,7 @@ fn main() -> anyhow::Result<()> {
 
                 match peer_connect(addr, &info_hash_bytes) {
                     Ok((mut stream, peer_id)) => {
-                        println!("{:?}", read_message(&mut stream));
+                        println!("{} unchoked: {:?}", addr, wait_for_unchoke(&mut stream));
                         println!("Success: {} peer id: {}", addr, hex::encode(peer_id));
                         valid_peers.push(addr);
                     }
