@@ -143,6 +143,43 @@ fn wait_for_unchoke(stream: &mut TcpStream) -> anyhow::Result<()> {
     }
 }
 
+fn download_piece(stream: &mut TcpStream, info: &Info, index: usize) -> anyhow::Result<Vec<u8>> {
+    let start = index * info.piece_length;
+    let size = info.piece_length.min(info.length - start);
+
+    let mut piece = Vec::new();
+    let mut begin = 0;
+
+    while begin < size {
+        let block = (size - begin).min(16_384);
+
+        let mut request = Vec::new();
+        request.extend_from_slice(&(index as u32).to_be_bytes());
+        request.extend_from_slice(&(begin as u32).to_be_bytes());
+        request.extend_from_slice(&(block as u32).to_be_bytes());
+
+        send_message(stream, 6, &request)?;
+
+        let (id, payload) = read_message(stream)?;
+
+        if id != 7 || payload.len() != 8 + block {
+            bail!("Bad block at: {}", begin);
+        }
+
+        piece.extend_from_slice(&payload[8..]);
+        begin += block;
+    }
+
+    let hash = Sha1::digest(&piece);
+    let expected = &info.pieces[index * 20..index * 20 + 20];
+
+    if hash.as_slice() != expected {
+        bail!("piece {} failed its hash check", index);
+    }
+
+    Ok(piece)
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().collect();
     let command = &args[1];
@@ -189,9 +226,13 @@ fn main() -> anyhow::Result<()> {
 
                 match peer_connect(addr, &info_hash_bytes) {
                     Ok((mut stream, peer_id)) => {
-                        println!("{} unchoked: {:?}", addr, wait_for_unchoke(&mut stream));
                         println!("Success: {} peer id: {}", addr, hex::encode(peer_id));
+                        wait_for_unchoke(&mut stream)?;
+                        let piece = download_piece(&mut stream, &deserialized.info, 0)?;
+                        println!("piece 0: {} bytes, hash ok", piece.len());
+                        println!("{}", String::from_utf8_lossy(&piece[..80]));
                         valid_peers.push(addr);
+                        break;
                     }
                     Err(e) => {
                         eprintln!("Error: {} Failed to connect to peer: {:#}", addr, e);
