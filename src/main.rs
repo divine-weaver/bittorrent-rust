@@ -213,7 +213,9 @@ fn main() -> anyhow::Result<()> {
                 deserialized.announce, encoded_hash, query
             );
 
-            let res = reqwest::blocking::get(&req)?;
+            let res = reqwest::blocking::get(&req)
+                .with_context(|| format!("Error trying to connect to tracker: {}", deserialized.announce))?;
+
             let body = res.bytes()?;
             let deserialized_res: TrackerResponse = serde_bencode::from_bytes(&body)?;
 
@@ -226,11 +228,22 @@ fn main() -> anyhow::Result<()> {
 
                 match peer_connect(addr, &info_hash_bytes) {
                     Ok((mut stream, peer_id)) => {
-                        println!("Success: {} peer id: {}", addr, hex::encode(peer_id));
+                        println!("Successfully connected to: {} peer id: {}", addr, hex::encode(peer_id));
                         wait_for_unchoke(&mut stream)?;
-                        let piece = download_piece(&mut stream, &deserialized.info, 0)?;
-                        println!("piece 0: {} bytes, hash ok", piece.len());
-                        println!("{}", String::from_utf8_lossy(&piece[..80]));
+
+                        let mut contents: Vec<u8> = Vec::new();
+                        let mut index = 0;
+
+                        while contents.len() < deserialized.info.length {
+                            let piece = download_piece(&mut stream, &deserialized.info, index)?;
+
+                            contents.extend_from_slice(&piece);
+                            println!("Piece # {}; Download: {}/{}", index, contents.len(), deserialized.info.length);
+
+                            index += 1;
+
+                        }
+                        fs::write("/tmp/sample.txt", &contents)?; 
                         valid_peers.push(addr);
                         break;
                     }
