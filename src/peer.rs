@@ -135,41 +135,43 @@ fn download_piece(stream: &mut TcpStream, info: &Info, index: usize) -> anyhow::
 
     Ok(piece)
 }
+
+fn download_from_peer(
+    addr: SocketAddr,
+    info: &Info,
+    info_hash_bytes: &[u8],
+    contents: &mut Vec<u8>,
+) -> anyhow::Result<()> {
+    let (mut stream, peer_id) = peer_connect(addr, info_hash_bytes)?;
+    println!(
+        "Successfully connected to: {} peer id: {}",
+        addr,
+        hex::encode(peer_id)
+    );
+    wait_for_unchoke(&mut stream)?;
+
+    while contents.len() < info.length {
+        let piece = download_piece(&mut stream, info, contents.len() / info.piece_length)?;
+        contents.extend_from_slice(&piece);
+        let percent = contents.len() * 100 / info.length;
+        print!("\rDownloading: {}%", percent);
+        std::io::stdout().flush()?;
+    }
+    println!("\nDone");
+    Ok(())
+}
+
 pub fn download_file(
     peers: &[SocketAddr],
     info: &Info,
     info_hash_bytes: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
+    let mut contents: Vec<u8> = Vec::new();
+
     for addr in peers {
-        match peer_connect(*addr, info_hash_bytes) {
-            Ok((mut stream, peer_id)) => {
-                println!(
-                    "Successfully connected to: {} peer id: {}",
-                    addr,
-                    hex::encode(peer_id)
-                );
-                wait_for_unchoke(&mut stream)?;
-
-                let mut contents: Vec<u8> = Vec::new();
-                let mut index = 0;
-
-                while contents.len() < info.length {
-                    let piece = download_piece(&mut stream, info, index)?;
-                    contents.extend_from_slice(&piece);
-                    println!(
-                        "Piece # {}; Download: {}/{}",
-                        index,
-                        contents.len(),
-                        info.length
-                    );
-                    index += 1;
-                }
-
-                return Ok(contents);
-            }
-            Err(e) => {
-                eprintln!("Error: {} Failed to connect to peer: {:#}", addr, e);
-            }
+        match download_from_peer(*addr, info, info_hash_bytes, &mut contents) {
+            Ok(()) => return Ok(contents),
+            Err(e) => eprintln!("Error: {} failed: {:#}", addr, e),
         }
     }
 
